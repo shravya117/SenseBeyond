@@ -4,19 +4,47 @@ import type { PredictionRecord } from "@/types/prediction";
 import type { SignalOverview } from "@/types/signal";
 import type { TrainingAnnotation } from "@/types/training";
 
+/* -------------------------------------------------------
+   Type for CSI Frames (raw CSI from backend)
+   - csi: number[][][] is (ant/channel/subcarrier?) pairs as emitted
+------------------------------------------------------- */
+export interface CsiFrame {
+  type?: "csi";
+  mac_address: string;
+  timestamp: string;
+  sequence_id: number;
+  rssi: number;
+  noise_floor: number;
+  snr?: number;
+  csi: number[][][]; // 3D array: outer -> chains/antennas, inner -> subcarriers, innermost -> [real, imag] pairs or similar
+}
+
 type ConnectionState = "disconnected" | "connecting" | "connected";
 
 interface AppState {
+  /* Predictions */
   predictions: PredictionRecord[];
   latestPrediction?: PredictionRecord;
+
+  /* CSI buffer */
+  csiFrames: CsiFrame[];
+  latestCsi?: CsiFrame;
+
+  /* Devices, signal, training */
   devices: DeviceStatus[];
   signal?: SignalOverview;
   trainingAnnotations: TrainingAnnotation[];
+
   heading: number;
   connectionState: ConnectionState;
   fps: number;
+
+  /* Methods */
   setPredictions: (records: PredictionRecord[]) => void;
   addPrediction: (record: PredictionRecord) => void;
+
+  addCsiFrame: (frame: CsiFrame) => void;
+
   setDevices: (devices: DeviceStatus[]) => void;
   setSignal: (signal: SignalOverview) => void;
   setTrainingAnnotations: (annotations: TrainingAnnotation[]) => void;
@@ -25,75 +53,42 @@ interface AppState {
   setFps: (fps: number) => void;
 }
 
-const hardcodedPredictions: PredictionRecord[] = [
-  {
-    macAddress: "AA:BB:CC:DD:EE:FF",
-    timestamp: "2025-11-19T10:30:00.000Z",
-    label: "human",
-    confidence: 0.92,
-    distanceM: 3.5,
-    modelVersion: "v1.0",
-    latencyMs: 45.2,
-    sequenceId: 120,
-    rssi: -65,
-    noiseFloor: -90,
-    snr: 25,
-  },
-  {
-    macAddress: "AA:BB:CC:DD:EE:FF",
-    timestamp: "2025-11-19T10:29:59.900Z",
-    label: "human",
-    confidence: 0.88,
-    distanceM: 3.6,
-    modelVersion: "v1.0",
-    latencyMs: 46.1,
-    sequenceId: 119,
-    rssi: -66,
-    noiseFloor: -90,
-    snr: 24,
-  },
-  {
-    macAddress: "AA:BB:CC:DD:EE:FF",
-    timestamp: "2025-11-19T10:29:59.800Z",
-    label: "human",
-    confidence: 0.85,
-    distanceM: 3.4,
-    modelVersion: "v1.0",
-    latencyMs: 44.8,
-    sequenceId: 118,
-    rssi: -64,
-    noiseFloor: -90,
-    snr: 26,
-  },
-  {
-    macAddress: "AA:BB:CC:DD:EE:FF",
-    timestamp: "2025-11-19T10:30:01.000Z",
-    label: "object",
-    confidence: 0.78,
-    distanceM: 5.2,
-    modelVersion: "v1.0",
-    latencyMs: 43.5,
-    sequenceId: 121,
-    rssi: -70,
-    noiseFloor: -90,
-    snr: 20,
-  },
-];
+/* -------------------------------------------------------
+   STORE (no hardcoded data — empty initial state for live streaming)
+------------------------------------------------------- */
 
 export const useAppStore = create<AppState>((set) => ({
-  predictions: hardcodedPredictions,
-  latestPrediction: hardcodedPredictions[0],
+  /* Predictions */
+  predictions: [],
+  latestPrediction: undefined,
+
+  /* CSI buffer */
+  csiFrames: [],
+  latestCsi: undefined,
+
   devices: [],
   trainingAnnotations: [],
   heading: 0,
-  connectionState: "connected",
-  fps: 15.0,
+  connectionState: "disconnected",
+  fps: 0,
+
+  /* Prediction operations */
   setPredictions: (records) => set(() => ({ predictions: records })),
+
   addPrediction: (record) =>
     set((state) => {
       const predictions = [record, ...state.predictions].slice(0, 500);
       return { predictions, latestPrediction: record };
     }),
+
+  /* CSI ingestion: keep last 200 frames by default */
+  addCsiFrame: (frame) =>
+    set((state) => {
+      const updated = [frame, ...state.csiFrames].slice(0, 200);
+      return { csiFrames: updated, latestCsi: frame };
+    }),
+
+  /* Other setters */
   setDevices: (devices) => set(() => ({ devices })),
   setSignal: (signal) => set(() => ({ signal })),
   setTrainingAnnotations: (trainingAnnotations) =>

@@ -88,23 +88,36 @@ static void init_wifi(void) {
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
 
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, event_handler, NULL, NULL));
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, event_handler, NULL, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(
+        WIFI_EVENT, ESP_EVENT_ANY_ID, event_handler, NULL, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(
+        IP_EVENT, IP_EVENT_STA_GOT_IP, event_handler, NULL, NULL));
 
     wifi_config_t wifi_config = {0};
     strlcpy((char *)wifi_config.sta.ssid, CONFIG_SENSEBEYOND_WIFI_SSID, sizeof(wifi_config.sta.ssid));
     strlcpy((char *)wifi_config.sta.password, CONFIG_SENSEBEYOND_WIFI_PASSWORD, sizeof(wifi_config.sta.password));
+
     if (strlen(CONFIG_SENSEBEYOND_WIFI_PASSWORD) == 0) {
         wifi_config.sta.threshold.authmode = WIFI_AUTH_OPEN;
     } else {
         wifi_config.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
     }
+
     wifi_config.sta.pmf_cfg.capable = true;
     wifi_config.sta.pmf_cfg.required = false;
 
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config));
     ESP_ERROR_CHECK(esp_wifi_start());
+
+    /* ---- NEW REQUIRED PART (Disables Sleep Mode) ---- */
+    esp_err_t err = esp_wifi_set_ps(WIFI_PS_NONE);
+    if (err != ESP_OK) {
+        ESP_LOGW("CSI_RECV", "esp_wifi_set_ps(WIFI_PS_NONE) failed: %s", esp_err_to_name(err));
+    } else {
+        ESP_LOGI("CSI_RECV", "WiFi power save disabled (WIFI_PS_NONE)");
+    }
+    /* ------------------------------------------------- */
 }
 
 void app_main(void) {

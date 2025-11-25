@@ -5,7 +5,7 @@ import contextlib
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Optional
 
-from fastapi import FastAPI
+from fastapi import FastAPI, APIRouter
 from fastapi.middleware.cors import CORSMiddleware
 from prometheus_client import make_asgi_app
 
@@ -26,6 +26,10 @@ from .services.websocket_manager import WebSocketManager
 from .workers.pipeline import InferencePipeline
 
 
+# -------------------------------------------------------------
+# LIFESPAN SETUP
+# -------------------------------------------------------------
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     configure_logging(settings.log_level)
@@ -33,7 +37,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     queue: asyncio.Queue = asyncio.Queue(maxsize=settings.queue_maxsize)
     cache = PredictionCache(settings.prediction_cache_size)
     devices = DeviceRegistry()
-    websocket_manager = WebSocketManager()
+    websocket_manager = WebSocketManager()   # WE WILL USE THIS FOR CSI STREAMING
     inference_engine = InferenceEngine(settings.model_artifact_path, settings.model_version)
 
     redis = await create_redis(settings.redis_url) if settings.redis_url else None
@@ -46,7 +50,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         db_engine = create_db_engine(settings.postgres_dsn)
         session_factory = create_session_factory(db_engine)
         db_session = session_factory()
-        repository = PredictionRepository(db_session)  # type: ignore[arg-type]
+        repository = PredictionRepository(db_session)
 
     pipeline = InferencePipeline(
         queue=queue,
@@ -60,6 +64,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     pipeline_task = asyncio.create_task(pipeline.run())
 
+    # Store objects globally in app.state
     app.state.settings = settings
     app.state.queue = queue
     app.state.prediction_cache = cache
@@ -70,7 +75,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.redis_client = redis
     app.state.prediction_repository = repository
     app.state.db_session = db_session
-    app.state.training_annotations = []  # type: ignore[attr-defined]
+    app.state.training_annotations = []
 
     try:
         yield
@@ -85,9 +90,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await dispose_engine(db_engine)
 
 
+# -------------------------------------------------------------
+# FASTAPI APP CREATION
+# -------------------------------------------------------------
+
 def create_app() -> FastAPI:
     app = FastAPI(title=settings.app_name, version=settings.api_version, lifespan=lifespan)
 
+    # Enable CORS
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -96,8 +106,39 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
+    # Main API routes
     app.include_router(api_router)
 
+    # ---------------------------------------------------------
+    # ADD: /csi ENDPOINT FOR LIVE CSI INGESTION
+    # ---------------------------------------------------------
+    csi_router = APIRouter()
+
+    @csi_router.post("/csi")
+    async def ingest_csi(payload: dict):
+        """
+        Receive CSI JSON from multiplexer and broadcast it to WebSocket clients.
+        This does NOT go through inference pipeline — this is raw CSI streaming.
+        """
+        ws: WebSocketManager = app.state.websocket_manager
+
+        # Broadcast CSI frame to frontend WS consumers
+        await ws.broadcast({
+            "type": "csi",
+            "mac_address": payload.get("mac_address"),
+            "timestamp": payload.get("timestamp"),
+            "sequence_id": payload.get("sequence_id"),
+            "rssi": payload.get("rssi"),
+            "noise_floor": payload.get("noise_floor"),
+            "snr": payload.get("snr", 0),
+            "csi": payload.get("csi"),
+        })
+
+        return {"accepted": True}
+
+    app.include_router(csi_router)
+
+    # Prometheus metrics endpoint
     if settings.metrics_enabled:
         app.mount("/metrics", make_asgi_app())
 
